@@ -154,119 +154,68 @@ public class Space extends Space_Base implements Comparable<Space> {
         return Optional.ofNullable(getCurrent());
     }
 
-    private Boolean dateEquals(DateTime validFrom, DateTime validUntil) {
-        if (validFrom == null && validUntil == null) {
-            return Boolean.TRUE;
-        }
-        return validFrom == null ? Boolean.FALSE : validFrom.equals(validUntil);
-    }
-
+    /**
+     * Adds the given information to the timeline, replacing whatever existed during its validity.
+     *
+     * The period being edited (the one currently shown, see {@link #getInformation()}) ends where the new information ends: when
+     * its validity is shortened the remainder is discarded, otherwise it would become a period of its own, starting at the new end
+     * date. Other periods are preserved outside the validity of the new information.
+     *
+     * @param information
+     */
     protected void add(Information information) {
         if (information == null) {
             return;
         }
 
-        if (getCurrent() == null) {
+        final Information head = getCurrent();
+        if (head == null) {
             setCurrent(information);
             return;
         }
 
-        final DateTime newStart = information.getValidFrom();
-        final DateTime newEnd = information.getValidUntil();
-
         final Interval newValidity = information.getValidity();
 
-        Information newCurrent = null;
-        Information last = null;
-        Information newHead = null;
-
-        Information current = getCurrent();
-        Information head = current;
-        Interval currentValidity = current.getValidity();
-
-        boolean foundEnd = false;
-        boolean foundStart = false;
-
-        // insert at head
-        if (newValidity.isAfter(currentValidity)) {
-            newHead = information;
-            newHead.setPrevious(head);
+        if (newValidity.isAfter(head.getValidity())) {
+            information.setPrevious(head);
+            addHistory(head);
+            setCurrent(information);
+            return;
         }
 
-        if (newHead == null) {
+        final DateTime newStart = newValidity.getStart();
+        final DateTime newEnd = newValidity.getEnd();
+        final Information edited = getInformation().orElse(null);
 
-            //last is the previous element of the new list
-            //newCurrent is the current element of the new list
+        // both lists are ordered from the most recent to the oldest, as the timeline itself
+        final List<Information> after = new ArrayList<>();
+        final List<Information> before = new ArrayList<>();
 
-            while (current != null) {
-                if (!foundEnd && !foundStart && current.contains(newValidity)) { //if start and end is in the current element
-                    if (current.getValidity().equals(newValidity)) { // if it is the same period just replace current
-                        newCurrent = information;
-                    } else {
-                        Information right = dateEquals(current.getValidUntil(), newEnd) ? information : current.keepRight(newEnd);
-                        if (last != null) {
-                            last.setPrevious(right);
-                        } else {
-                            newHead = right; // no previous in new list, make right head
-                        }
-                        if (right != information) {
-                            right.setPrevious(information);
-                        }
-                        last = information;
-                        newCurrent = dateEquals(current.getValidFrom(), newStart) ? last : current.keepLeft(newStart);
-                    }
-                    foundEnd = true;
-                    foundStart = true;
-                } else {
-                    if (!foundEnd) {
-                        final boolean isAfter = current.isAfter(newEnd); //if newEnd is after current end date, then it is a gap
-                        if (current.contains(newEnd) || isAfter) {
-                            if (!isAfter) {
-                                Information right = current.keepRight(newEnd);
-                                if (last != null) {
-                                    last.setPrevious(right);
-                                } else {
-                                    newHead = right; // no previous in new list, make right head
-                                }
-                                last = right;
-                            }
-                            newCurrent = information; // no need to cut current because it will be replaced by information
-                            foundEnd = true;
-                        }
-                    }
-                    final boolean isAfter = current.isAfter(newStart); //if newEnd is after current end date, then it is a gap
-                    if (foundEnd && (current.contains(newStart) || isAfter)) { // looking for the start
-                        newCurrent = current.keepLeft(newStart);
-                        foundStart = true;
-                    } else {
-                        if (!foundEnd || foundStart) { // if not in the process of searching for information just keep copying current
-                            newCurrent = current.copy();
-                        }
-                    }
-                }
+        for (Information current = head; current != null; current = current.getPrevious()) {
+            final DateTime start = current.getValidity().getStart();
+            final DateTime end = current.getValidity().getEnd();
 
-                //bookkeeping code
-                if (last != null && !last.equals(newCurrent)) {
-                    last.setPrevious(newCurrent);
-                }
-
-                last = newCurrent;
-
-                if (newHead == null) {
-                    newHead = newCurrent;
-                }
-
-                current = current.getPrevious();
+            if (!start.isBefore(newEnd)) {
+                after.add(current.copy());
+            } else if (end.isAfter(newEnd) && start.isAfter(newStart) && current != edited) {
+                after.add(current.keepRight(newEnd));
             }
 
-            //insert at end
-            if (!foundEnd) {
-                last.setPrevious(information);
+            if (start.isBefore(newStart)) {
+                before.add(end.isAfter(newStart) ? current.keepLeft(newStart) : current.copy());
             }
+        }
+
+        final List<Information> timeline = new ArrayList<>(after);
+        timeline.add(information);
+        timeline.addAll(before);
+
+        for (int i = 0; i < timeline.size() - 1; i++) {
+            timeline.get(i).setPrevious(timeline.get(i + 1));
         }
 
         addHistory(head);
-        setCurrent(newHead);
+        setCurrent(timeline.get(0));
     }
 
     @Atomic(mode = TxMode.WRITE)
